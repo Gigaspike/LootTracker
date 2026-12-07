@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: LootTracker
+## Notes: An addon to help track who needs on items not applicable to their class or people who are overly needing on items in dungeons.
+## Version: 1.2.0
+## SavedVariables: LootTrackerDB
+## OptionalDeps: Auctionator, TradeSkillMaster
+
+Data.lua
+Logic.lua
+Inspect.lua
+UI.lua
+OffendersUI.lua
+Core.lua
