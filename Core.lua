@@ -584,7 +584,7 @@ local function HandleSlashCommand(msg)
         ns.UI.PrintSystem("  /lt chat — Toggle local chat alerts")
         ns.UI.PrintSystem("  /lt minimap — Toggle minimap icon")
         ns.UI.PrintSystem("  /lt value <amount> — Set BoE value threshold (e.g. /lt value 3g or 50s)")
-        ns.UI.PrintSystem("  /lt clear [all|Name] — Clear saved records")
+        ns.UI.PrintSystem("  /lt clear <all|Name> — Clear saved records")
         ns.UI.PrintSystem("  /lt resetpos — Reset popup position")
         ns.UI.PrintSystem("  /lt test — Show a sample mismatch alert")
     elseif cmd == "config" or cmd == "options" then
@@ -628,7 +628,9 @@ local function HandleSlashCommand(msg)
             ns.UI.PrintSystem("Item value threshold set to " .. ns.FormatMoneyText(db.valueThresholdSilver * 100))
         end
     elseif cmd == "clear" then
-        if rest == "" or rest:lower() == "all" then
+        if rest == "" then
+            ns.UI.PrintSystem("Usage: /lt clear <Name> or /lt clear all")
+        elseif rest:lower() == "all" then
             db.players = {}
             seenOffendersInSession = {}
             ns.UI.RefreshOffendersList(db)
