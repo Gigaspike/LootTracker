@@ -9,6 +9,7 @@ local wasInGroup = false
 local wasInTrackedInstance = false
 local warmTicker = nil
 local frame = CreateFrame("Frame")
+local NEED_HISTORY_LIMIT = 100
 
 local currentRun = {
     active = false,
@@ -16,6 +17,7 @@ local currentRun = {
     hadBossKill = false,
     reviewShown = false,
     participants = {},
+    rolls = {},
 }
 local lastFinishedRun = nil
 
@@ -122,14 +124,52 @@ local function GetOrCreatePlayerRecord(normName, shortName, classFile, className
             cleanRunCleanup = false,
             note = "",
             history = {},
+            needHistory = {},
         }
         db.players[normName] = rec
     else
+        rec.shortName = shortName or rec.shortName
         rec.classFile = classFile or rec.classFile
         rec.className = className or rec.className
         rec.lastSeen = time()
     end
     return rec
+end
+
+local function RecordNeedRoll(normName, shortName, classFile, className, itemLink)
+    local rec = GetOrCreatePlayerRecord(normName, shortName, classFile, className)
+    rec.needHistory = rec.needHistory or {}
+    rec.needHistory[#rec.needHistory + 1] = {
+        itemLink = itemLink,
+        dungeon = GetCurrentDungeonName(),
+        timestamp = time(),
+    }
+    while #rec.needHistory > NEED_HISTORY_LIMIT do
+        table.remove(rec.needHistory, 1)
+    end
+    if currentRun.active then
+        currentRun.rolls = currentRun.rolls or {}
+        currentRun.rolls[#currentRun.rolls + 1] = {
+            normName = normName,
+            playerName = shortName or normName,
+            classFile = classFile,
+            itemLink = itemLink,
+            dungeon = currentRun.dungeon,
+            timestamp = time(),
+        }
+        ns.UI.SetCurrentRunRolls(currentRun)
+    end
+    ns.UI.RefreshManagerIfOpen(db)
+end
+
+local function RecordOwnNeedRoll(itemLink)
+    local playerName, playerRealm = UnitName("player")
+    local normName, shortName = ns.NormalizePlayerName(playerName, playerRealm)
+    if not normName then
+        return
+    end
+    local className, classFile = UnitClass("player")
+    RecordNeedRoll(normName, shortName, classFile, className or classFile or "Unknown", itemLink)
 end
 
 local function RecordOffense(normName, shortName, classFile, className, itemLink, reasonText, kind)
@@ -300,9 +340,13 @@ end
 local function HandleNeedRoll(unit, rawPlayerName, itemLink)
     local uName, uRealm = UnitName(unit)
     local normName, shortName = ns.NormalizePlayerName(uName or rawPlayerName, uRealm)
+    if not normName then
+        return
+    end
     local className, classFile = UnitClass(unit)
     local level = UnitLevel(unit) or 60
 
+    RecordNeedRoll(normName, shortName, classFile, className or classFile or "Unknown", itemLink)
     sessionStreaks[normName] = (sessionStreaks[normName] or 0) + 1
     local streakCount = sessionStreaks[normName]
 
@@ -492,10 +536,17 @@ local function UpdateRunAndTickerState()
                 hadBossKill = false,
                 reviewShown = false,
                 participants = {},
+                rolls = {},
             }
+            ns.UI.SetCurrentRunRolls(currentRun)
         else
             currentRun.active = true
-            currentRun.dungeon = GetCurrentDungeonName()
+            local dungeon = GetCurrentDungeonName()
+            if currentRun.dungeon ~= dungeon then
+                currentRun.dungeon = dungeon
+                currentRun.rolls = {}
+            end
+            ns.UI.SetCurrentRunRolls(currentRun)
         end
 
         if not warmTicker and C_Timer and C_Timer.NewTicker then
@@ -519,6 +570,7 @@ local function UpdateRunAndTickerState()
                 MaybeShowEndOfRunReview(false)
             end
             currentRun.active = false
+            ns.UI.SetCurrentRunRolls(currentRun)
         end
         if warmTicker then
             warmTicker:Cancel()
@@ -577,7 +629,8 @@ local function HandleSlashCommand(msg)
         ns.UI.PrintSystem("Commands:")
         ns.UI.PrintSystem("  /lt config — Open settings panel")
         ns.UI.PrintSystem("  /lt show — Open/toggle the alert & offenders popup")
-        ns.UI.PrintSystem("  /lt offenders | /lt history — Open full Offenders & Audit Database")
+        ns.UI.PrintSystem("  /lt offenders — Open the offenders list")
+        ns.UI.PrintSystem("  /lt history — Open current/last dungeon Need rolls")
         ns.UI.PrintSystem("  /lt review — Open End-of-Run Offender Review window")
         ns.UI.PrintSystem("  /lt cleanup — Run Auto-Cleanup now")
         ns.UI.PrintSystem("  /lt popup — Toggle automatic alert popups")
@@ -591,8 +644,10 @@ local function HandleSlashCommand(msg)
         ns.UI.OpenSettings()
     elseif cmd == "show" then
         ns.UI.TogglePopup(db)
-    elseif cmd == "history" or cmd == "offenders" then
-        ns.UI.OpenOffendersManager(db)
+    elseif cmd == "history" then
+        ns.UI.OpenOffendersManager(db, nil, "rolls")
+    elseif cmd == "offenders" then
+        ns.UI.OpenOffendersManager(db, nil, "offenders")
     elseif cmd == "review" then
         if lastFinishedRun then
             ns.UI.OpenEndOfRunWindow(db, lastFinishedRun)
@@ -746,7 +801,23 @@ frame:SetScript("OnEvent", function(_, event, ...)
         end
 
         local unit = FindGroupUnit(rawPlayerName, eventGUID)
-        if not unit or UnitIsUnit(unit, "player") then
+        if not unit then
+            local rollNorm, rollShort = ns.NormalizePlayerName(rawPlayerName)
+            local playerName, playerRealm = UnitName("player")
+            local playerNorm = ns.NormalizePlayerName(playerName, playerRealm)
+            if action == "NEED" and rollNorm then
+                if playerNorm == rollNorm then
+                    RecordOwnNeedRoll(itemLink)
+                elseif (IsInGroup and IsInGroup()) or (IsInRaid and IsInRaid()) then
+                    RecordNeedRoll(rollNorm, rollShort, nil, "Unknown", itemLink)
+                end
+            end
+            return
+        end
+        if UnitIsUnit(unit, "player") then
+            if action == "NEED" then
+                RecordOwnNeedRoll(itemLink)
+            end
             return
         end
 

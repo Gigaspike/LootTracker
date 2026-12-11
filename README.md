@@ -16,7 +16,9 @@ It provides chat alerts, a movable alert window, repeat-offender warnings, and a
 - Tracks repeat offenders and alerts you when a flagged player enters the group.
 - Shows chat alerts and an optional in-game popup.
 - Records offense history, dungeon names, dates, notes, and grievance counts.
-- Includes an Offenders & Audit Database with search and filters.
+- Keeps a per-player history of Need rolls from tracked dungeon and raid groups (up to 100 recent rolls per player).
+- Shows Need-roll and offense entries together in each player's history.
+- Separates the Offenders list and current/last dungeon rolls into tabs.
 - Supports end-of-run offender review.
 - Includes manual player and note management.
 - Offers configurable daily cleanup and storage thresholds.
@@ -48,7 +50,8 @@ The minimap button can be:
 | `/lt help` | Display all available commands. |
 | `/lt config` | Open the LootTracker settings panel. |
 | `/lt show` | Open or close the alert and offenders popup. |
-| `/lt offenders` or `/lt history` | Open the full Offenders & Audit Database. |
+| `/lt offenders` | Open the Offenders tab. |
+| `/lt history` | Open current/last dungeon Need rolls. |
 | `/lt review` | Open the end-of-run offender review window. |
 | `/lt cleanup` | Run auto-cleanup immediately. |
 | `/lt popup` | Toggle automatic alert popups. |

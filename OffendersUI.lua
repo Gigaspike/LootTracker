@@ -15,6 +15,8 @@ local currentSearchText = ""
 local rowPool = {}
 local eorRowPool = {}
 local logRowPool = {}
+local currentRunData = { active = false, dungeon = "Dungeon", rolls = {} }
+local currentRollRowPool = {}
 
 local HEX_GOLD = "|cffffd700"
 local HEX_NEON = "|cff39ff14"
@@ -103,6 +105,7 @@ local function EnsurePlayerRecord(db, normName, shortName, classFile, className)
             cleanRunCleanup = false,
             note = "",
             history = {},
+            needHistory = {},
         }
         db.players[normName] = rec
     end
@@ -334,7 +337,7 @@ local function OpenPlayerLogsModal(db, normName)
         return
     end
     if not logsFrame then
-        local f = CreateThemedDialog("LootTrackerLogsFrame", 560, 380, "Offense Logs")
+        local f = CreateThemedDialog("LootTrackerLogsFrame", 560, 380, "Roll & Offense History")
         f:SetFrameStrata("FULLSCREEN_DIALOG")
 
         local info = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -368,29 +371,41 @@ local function OpenPlayerLogsModal(db, normName)
 
     logsFrame.db = db
     logsFrame.normName = normName
-    logsFrame.titleText:SetText(HEX_GOLD .. "Offense Logs — " .. (rec.shortName or normName) .. "|r")
+    logsFrame.titleText:SetText(HEX_GOLD .. "Roll & Offense History — " .. (rec.shortName or normName) .. "|r")
+
+    local history = {}
+    for i, entry in ipairs(rec.history or {}) do
+        history[#history + 1] = { entry = entry, source = "offense", index = i }
+    end
+    for i, entry in ipairs(rec.needHistory or {}) do
+        history[#history + 1] = { entry = entry, source = "need", index = i }
+    end
+    table.sort(history, function(a, b)
+        return (a.entry.timestamp or 0) > (b.entry.timestamp or 0)
+    end)
+
     logsFrame.infoText:SetText(string.format(
-        "%s%s|r (%s) | Total Flags: %s%d|r | Note: %s%s|r",
+        "%s%s|r (%s) | Total Flags: %s%d|r | Need rolls: %s%d|r | Note: %s%s|r",
         ns.GetClassColorHex(rec.classFile),
         rec.name or normName,
         rec.className or "Unknown",
         HEX_GOLD,
         rec.mismatchCount or 0,
         HEX_NEON,
+        #(rec.needHistory or {}),
+        HEX_NEON,
         (rec.note and rec.note ~= "") and rec.note or "None"
     ))
 
-    for _, r in ipairs(logRowPool) do
-        r:Hide()
+    for _, row in ipairs(logRowPool) do
+        row:Hide()
     end
 
-    local history = rec.history or {}
     local yOffset = 0
-    local idx = 0
-    for i = #history, 1, -1 do
-        local entry = history[i]
-        idx = idx + 1
-        local row = logRowPool[idx]
+    for displayIndex = 1, #history do
+        local historyRecord = history[displayIndex]
+        local entry = historyRecord.entry
+        local row = logRowPool[displayIndex]
         if not row then
             row = CreateFrame("Frame", nil, logsFrame.content, "BackdropTemplate")
             row:SetSize(500, 44)
@@ -417,43 +432,54 @@ local function OpenPlayerLogsModal(db, normName)
 
             row.delBtn = CreateSmallButton(row, 52, 20, "Delete", nil)
             row.delBtn:SetPoint("RIGHT", -6, 0)
-            logRowPool[idx] = row
+            logRowPool[displayIndex] = row
         end
 
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", 0, -yOffset)
-        local dateStr = ns.FormatTimestamp(entry.timestamp)
-        local dungeonStr = entry.dungeon or "Unknown Dungeon"
         row.topLine:SetText(string.format(
             "%s[%s]|r %s%s|r — %s",
-            HEX_GOLD, dateStr,
-            HEX_PURPLE, dungeonStr,
+            HEX_GOLD, ns.FormatTimestamp(entry.timestamp),
+            HEX_PURPLE, entry.dungeon or "Unknown Dungeon",
             entry.itemLink or "[Item]"
         ))
-        row.botLine:SetText(HEX_NEON .. (entry.reason or "Flagged roll") .. "|r")
+        local description = historyRecord.source == "need" and "Selected Need" or (entry.reason or "Flagged roll")
+        local color = historyRecord.source == "need" and HEX_NEON or HEX_GOLD
+        row.botLine:SetText(color .. description .. "|r")
 
-        local logIndex = i
+        local historySource = historyRecord.source
         row.delBtn:SetScript("OnClick", function()
-            table.remove(rec.history, logIndex)
-            rec.mismatchCount = math.max(0, (rec.mismatchCount or 1) - 1)
-            if entry.kind == "duplicate" then
-                rec.duplicateCount = math.max(0, (rec.duplicateCount or 1) - 1)
-            elseif entry.kind == "excessive" then
-                rec.excessiveCount = math.max(0, (rec.excessiveCount or 1) - 1)
-            elseif entry.kind == "unusable" or entry.kind == "manual" then
-                rec.unusableCount = math.max(0, (rec.unusableCount or 1) - 1)
+            local sourceHistory = historySource == "need" and rec.needHistory or rec.history
+            local removed = false
+            for historyIndex, savedEntry in ipairs(sourceHistory or {}) do
+                if savedEntry == entry then
+                    table.remove(sourceHistory, historyIndex)
+                    removed = true
+                    break
+                end
+            end
+            if removed and historySource == "offense" then
+                rec.mismatchCount = math.max(0, (rec.mismatchCount or 1) - 1)
+                if entry.kind == "duplicate" then
+                    rec.duplicateCount = math.max(0, (rec.duplicateCount or 1) - 1)
+                elseif entry.kind == "excessive" then
+                    rec.excessiveCount = math.max(0, (rec.excessiveCount or 1) - 1)
+                elseif entry.kind == "unusable" or entry.kind == "manual" then
+                    rec.unusableCount = math.max(0, (rec.unusableCount or 1) - 1)
+                end
             end
             OpenPlayerLogsModal(db, normName)
             UI.RefreshOffendersList(db)
+            UI.RefreshManagerIfOpen(db)
         end)
 
         row:Show()
         yOffset = yOffset + 48
     end
 
-    if idx == 0 then
+    if #history == 0 then
         logsFrame.infoText:SetText(string.format(
-            "%s%s|r (%s) — %sNo log entries remaining.|r",
+            "%s%s|r (%s) — %sNo history entries remaining.|r",
             ns.GetClassColorHex(rec.classFile),
             rec.name or normName,
             rec.className or "Unknown",
@@ -466,7 +492,7 @@ local function OpenPlayerLogsModal(db, normName)
 end
 
 local function PopulateManagerList(db)
-    if not managerFrame or not managerFrame:IsShown() then
+    if not managerFrame or not managerFrame:IsShown() or managerFrame.activeTab == "rolls" then
         return
     end
 
@@ -551,7 +577,7 @@ local function PopulateManagerList(db)
             row.noteBtn = CreateSmallButton(row, 44, 20, "Note", nil)
             row.noteBtn:SetPoint("RIGHT", row.avoidBtn, "LEFT", -4, 0)
 
-            row.logsBtn = CreateSmallButton(row, 46, 20, "Logs", nil)
+            row.logsBtn = CreateSmallButton(row, 46, 20, "Rolls", nil)
             row.logsBtn:SetPoint("RIGHT", row.noteBtn, "LEFT", -4, 0)
 
             rowPool[i] = row
@@ -583,13 +609,21 @@ local function PopulateManagerList(db)
         ))
 
         local comment = ns.FormatOffenderComment(rec)
+        local needRollCount = #(rec.needHistory or {})
         local lastLog = rec.history and rec.history[#rec.history]
-        local dungeon = lastLog and lastLog.dungeon or "Unknown"
+        local lastNeedRoll = rec.needHistory and rec.needHistory[#rec.needHistory]
+        local lastEntry = lastLog
+        if lastNeedRoll and (not lastEntry or (lastNeedRoll.timestamp or 0) > (lastEntry.timestamp or 0)) then
+            lastEntry = lastNeedRoll
+        end
+        local dungeon = lastEntry and lastEntry.dungeon or "Unknown"
         local when = ns.FormatTimestamp(rec.lastSeen)
+        local summary = (rec.mismatchCount or 0) == 0 and needRollCount > 0
+            and string.format("%d Need roll(s)", needRollCount) or comment
         row.detailLine:SetText(string.format(
             "%s%d flags|r — %s%s|r",
             HEX_GOLD, rec.mismatchCount or 0,
-            HEX_NEON, comment
+            HEX_NEON, summary
         ))
         row.metaLine:SetText(string.format(
             "%sLast:|r %s (%s)   %sNote:|r %s",
@@ -643,23 +677,163 @@ local function PopulateManagerList(db)
     managerFrame.content:SetHeight(math.max(300, yOffset + 10))
 end
 
+local function PopulateCurrentDungeonRolls()
+    if not managerFrame or not managerFrame.rollsPanel then
+        return
+    end
+
+    local rolls = currentRunData.rolls or {}
+    local runLabel = currentRunData.active and "Current Run" or (#rolls > 0 and "Last Run" or "Current Run")
+    managerFrame.rollsInfo:SetText(string.format(
+        "%s%s:|r %s — %d Need roll(s)",
+        HEX_GOLD,
+        runLabel,
+        currentRunData.dungeon or "Dungeon",
+        #rolls
+    ))
+
+    for _, row in ipairs(currentRollRowPool) do
+        row:Hide()
+    end
+
+    local yOffset = 0
+    local rowIndex = 0
+    for i = #rolls, 1, -1 do
+        local roll = rolls[i]
+        rowIndex = rowIndex + 1
+        local row = currentRollRowPool[rowIndex]
+        if not row then
+            row = CreateFrame("Frame", nil, managerFrame.rollsContent, "BackdropTemplate")
+            row:SetSize(660, 44)
+            row:SetBackdrop({
+                bgFile = "Interface\\Buttons\\WHITE8X8",
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                tile = true,
+                tileSize = 8,
+                edgeSize = 8,
+                insets = { left = 2, right = 2, top = 2, bottom = 2 },
+            })
+            row:SetBackdropColor(0.08, 0.04, 0.12, 0.90)
+            row:SetBackdropBorderColor(0.42, 0.16, 0.68, 0.8)
+
+            row.playerText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.playerText:SetPoint("TOPLEFT", 8, -6)
+            row.playerText:SetPoint("TOPRIGHT", -8, -6)
+            row.playerText:SetJustifyH("LEFT")
+
+            row.itemText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.itemText:SetPoint("TOPLEFT", 8, -23)
+            row.itemText:SetPoint("TOPRIGHT", -8, -23)
+            row.itemText:SetJustifyH("LEFT")
+            currentRollRowPool[rowIndex] = row
+        end
+
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -yOffset)
+        row.playerText:SetText(string.format(
+            "%s[%s]|r %s%s|r",
+            HEX_MUTED,
+            ns.FormatTimestamp(roll.timestamp),
+            ns.GetClassColorHex(roll.classFile),
+            roll.playerName or roll.normName or "Unknown"
+        ))
+        row.itemText:SetText(roll.itemLink or "[Item]")
+        row:Show()
+        yOffset = yOffset + 48
+    end
+
+    if rowIndex == 0 then
+        local emptyMessage = currentRunData.active
+            and "No Need rolls recorded in this dungeon yet."
+            or "No current or recent dungeon rolls."
+        managerFrame.rollsEmptyText:SetText(HEX_MUTED .. emptyMessage .. "|r")
+        managerFrame.rollsEmptyText:Show()
+    else
+        managerFrame.rollsEmptyText:Hide()
+    end
+
+    managerFrame.rollsContent:SetHeight(math.max(260, yOffset + 10))
+    managerFrame.rollsScroll:SetVerticalScroll(0)
+end
+
+function UI.SetCurrentRunRolls(runData)
+    currentRunData = runData or { active = false, dungeon = "Dungeon", rolls = {} }
+    if managerFrame and managerFrame:IsShown() and managerFrame.activeTab == "rolls" then
+        PopulateCurrentDungeonRolls()
+    end
+end
+
+local function SetManagerTab(tab)
+    if not managerFrame then
+        return
+    end
+
+    managerFrame.activeTab = tab
+    local showOffenders = tab == "offenders"
+    for _, widget in ipairs(managerFrame.offenderWidgets) do
+        widget:SetShown(showOffenders)
+    end
+    managerFrame.rollsPanel:SetShown(not showOffenders)
+    managerFrame.offendersTab:SetEnabled(not showOffenders)
+    managerFrame.rollsTab:SetEnabled(showOffenders)
+
+    if showOffenders then
+        PopulateManagerList(managerFrame.db)
+    else
+        PopulateCurrentDungeonRolls()
+    end
+end
+
 function UI.RefreshManagerIfOpen(db)
     if managerFrame and managerFrame:IsShown() then
         PopulateManagerList(db)
     end
 end
 
-function UI.OpenOffendersManager(db, initialFilter)
+function UI.OpenOffendersManager(db, initialFilter, initialTab)
     if initialFilter then
         currentFilterMode = initialFilter
     end
 
     if not managerFrame then
-        local f = CreateThemedDialog("LootTrackerManagerFrame", 740, 480, "LootTracker — Offenders & Audit Database")
+        local f = CreateThemedDialog("LootTrackerManagerFrame", 740, 480, "LootTracker — Need Rolls & Offenders")
+        local offenderWidgets = {}
+
+        f.offendersTab = CreateSmallButton(f, 112, 22, "Offenders", function()
+            SetManagerTab("offenders")
+        end)
+        f.offendersTab:SetPoint("TOPLEFT", 14, -38)
+
+        f.rollsTab = CreateSmallButton(f, 170, 22, "Current Dungeon Rolls", function()
+            SetManagerTab("rolls")
+        end)
+        f.rollsTab:SetPoint("LEFT", f.offendersTab, "RIGHT", 6, 0)
+
+        f.rollsPanel = CreateFrame("Frame", nil, f)
+        f.rollsPanel:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -62)
+        f.rollsPanel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 34)
+
+        f.rollsInfo = f.rollsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        f.rollsInfo:SetPoint("TOPLEFT", 14, -8)
+        f.rollsInfo:SetPoint("TOPRIGHT", -14, -8)
+        f.rollsInfo:SetJustifyH("LEFT")
+
+        f.rollsScroll = CreateFrame("ScrollFrame", nil, f.rollsPanel, "UIPanelScrollFrameTemplate")
+        f.rollsScroll:SetPoint("TOPLEFT", 14, -32)
+        f.rollsScroll:SetPoint("BOTTOMRIGHT", -32, 6)
+
+        f.rollsContent = CreateFrame("Frame", nil, f.rollsScroll)
+        f.rollsContent:SetSize(660, 300)
+        f.rollsScroll:SetScrollChild(f.rollsContent)
+
+        f.rollsEmptyText = f.rollsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        f.rollsEmptyText:SetPoint("CENTER", f.rollsScroll, "CENTER", 0, 0)
+        f.rollsPanel:Hide()
 
         local searchLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        searchLabel:SetPoint("TOPLEFT", 14, -40)
-        searchLabel:SetText(HEX_GOLD .. "Search (Name / YYYY-MM-DD / Dungeon):|r")
+        searchLabel:SetPoint("TOPLEFT", 14, -68)
+        searchLabel:SetText(HEX_GOLD .. "Search (Name / Item / Date / Dungeon):|r")
+        offenderWidgets[#offenderWidgets + 1] = searchLabel
 
         local searchBox = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
         searchBox:SetSize(250, 22)
@@ -670,10 +844,12 @@ function UI.OpenOffendersManager(db, initialFilter)
             PopulateManagerList(f.db)
         end)
         f.searchBox = searchBox
+        offenderWidgets[#offenderWidgets + 1] = searchBox
 
         local storageText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        storageText:SetPoint("TOPRIGHT", -14, -42)
+        storageText:SetPoint("TOPRIGHT", -14, -70)
         f.storageText = storageText
+        offenderWidgets[#offenderWidgets + 1] = storageText
 
         -- Filter buttons
         local filters = {
@@ -690,17 +866,19 @@ function UI.OpenOffendersManager(db, initialFilter)
                 PopulateManagerList(f.db)
             end)
             if not prevBtn then
-                btn:SetPoint("TOPLEFT", 14, -68)
+                btn:SetPoint("TOPLEFT", 14, -96)
             else
                 btn:SetPoint("LEFT", prevBtn, "RIGHT", 6, 0)
             end
             prevBtn = btn
+            offenderWidgets[#offenderWidgets + 1] = btn
         end
 
         local addBtn = CreateSmallButton(f, 98, 20, "+ Add Player", function()
             OpenAddPlayerModal(f.db)
         end)
-        addBtn:SetPoint("TOPRIGHT", -14, -68)
+        addBtn:SetPoint("TOPRIGHT", -14, -96)
+        offenderWidgets[#offenderWidgets + 1] = addBtn
 
         local cleanupBtn = CreateSmallButton(f, 128, 20, "Run Auto-Cleanup", function()
             local removed = ns.RunAutoCleanup(f.db, time(), true)
@@ -709,10 +887,12 @@ function UI.OpenOffendersManager(db, initialFilter)
             UI.PrintSystem(string.format("Auto-Cleanup complete. Removed %d record(s).", removed))
         end)
         cleanupBtn:SetPoint("RIGHT", addBtn, "LEFT", -6, 0)
+        offenderWidgets[#offenderWidgets + 1] = cleanupBtn
 
         local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-        scroll:SetPoint("TOPLEFT", 14, -96)
+        scroll:SetPoint("TOPLEFT", 14, -124)
         scroll:SetPoint("BOTTOMRIGHT", -32, 42)
+        offenderWidgets[#offenderWidgets + 1] = scroll
 
         local content = CreateFrame("Frame", nil, scroll)
         content:SetSize(690, 300)
@@ -721,8 +901,9 @@ function UI.OpenOffendersManager(db, initialFilter)
 
         local emptyText = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         emptyText:SetPoint("CENTER", scroll, "CENTER", 0, 0)
-        emptyText:SetText(HEX_MUTED .. "No matching offenders found.|r")
+        emptyText:SetText(HEX_MUTED .. "No matching players found.|r")
         f.emptyText = emptyText
+        offenderWidgets[#offenderWidgets + 1] = emptyText
 
         -- Bulk action footer
         local selAllBtn = CreateSmallButton(f, 80, 22, "Select All", function()
@@ -734,12 +915,14 @@ function UI.OpenOffendersManager(db, initialFilter)
             PopulateManagerList(f.db)
         end)
         selAllBtn:SetPoint("BOTTOMLEFT", 14, 12)
+        offenderWidgets[#offenderWidgets + 1] = selAllBtn
 
         local selNoneBtn = CreateSmallButton(f, 80, 22, "Select None", function()
             selectedPlayers = {}
             PopulateManagerList(f.db)
         end)
         selNoneBtn:SetPoint("LEFT", selAllBtn, "RIGHT", 6, 0)
+        offenderWidgets[#offenderWidgets + 1] = selNoneBtn
 
         local bulkAvoidBtn = CreateSmallButton(f, 92, 22, "Bulk Avoid", function()
             for normName in pairs(selectedPlayers) do
@@ -751,6 +934,7 @@ function UI.OpenOffendersManager(db, initialFilter)
             UI.RefreshOffendersList(f.db)
         end)
         bulkAvoidBtn:SetPoint("LEFT", selNoneBtn, "RIGHT", 12, 0)
+        offenderWidgets[#offenderWidgets + 1] = bulkAvoidBtn
 
         local bulkBypassBtn = CreateSmallButton(f, 92, 22, "Bulk Bypass", function()
             for normName in pairs(selectedPlayers) do
@@ -762,6 +946,7 @@ function UI.OpenOffendersManager(db, initialFilter)
             UI.RefreshOffendersList(f.db)
         end)
         bulkBypassBtn:SetPoint("LEFT", bulkAvoidBtn, "RIGHT", 6, 0)
+        offenderWidgets[#offenderWidgets + 1] = bulkBypassBtn
 
         local bulkDelBtn = CreateSmallButton(f, 112, 22, "Bulk Delete", function()
             local count = 0
@@ -777,18 +962,20 @@ function UI.OpenOffendersManager(db, initialFilter)
             UI.PrintSystem(string.format("Deleted %d player record(s).", count))
         end)
         bulkDelBtn:SetPoint("BOTTOMRIGHT", -14, 12)
+        offenderWidgets[#offenderWidgets + 1] = bulkDelBtn
 
+        f.offenderWidgets = offenderWidgets
         managerFrame = f
     end
 
     managerFrame.db = db
     managerFrame:Show()
-    PopulateManagerList(db)
+    SetManagerTab(initialTab or "offenders")
 end
 
 -- Kept as alias for backwards compatibility with /lt history
 function UI.OpenHistoryWindow(db)
-    UI.OpenOffendersManager(db)
+    UI.OpenOffendersManager(db, nil, "rolls")
 end
 
 function UI.OpenEndOfRunWindow(db, runData)

@@ -155,10 +155,10 @@ local rollMatchers = nil
 local function InitRollMatchers()
     rollMatchers = {}
     local specs = {
-        { action = "NEED", global = LOOT_ROLL_NEED, fallback = "([^%s]+)%s+has selected Need for:%s*(.+)$" },
-        { action = "GREED", global = LOOT_ROLL_GREED, fallback = "([^%s]+)%s+has selected Greed for:%s*(.+)$" },
-        { action = "PASS", global = LOOT_ROLL_PASSED, fallback = "([^%s]+)%s+passed on:%s*(.+)$" },
-        { action = "DISENCHANT", global = LOOT_ROLL_DISENCHANT, fallback = "([^%s]+)%s+has selected Disenchant for:%s*(.+)$" },
+        { action = "NEED", global = LOOT_ROLL_NEED, fallback = "^(.+)%s+has selected Need for:%s*(.+)$" },
+        { action = "GREED", global = LOOT_ROLL_GREED, fallback = "^(.+)%s+has selected Greed for:%s*(.+)$" },
+        { action = "PASS", global = LOOT_ROLL_PASSED, fallback = "^(.+)%s+passed on:%s*(.+)$" },
+        { action = "DISENCHANT", global = LOOT_ROLL_DISENCHANT, fallback = "^(.+)%s+has selected Disenchant for:%s*(.+)$" },
     }
     for _, entry in ipairs(specs) do
         local pat, meta = ns.BuildRollPattern(entry.global)
@@ -179,22 +179,24 @@ function ns.ParseLootRollMessage(text)
         InitRollMatchers()
     end
 
+    local fallbackText = text:gsub("^%s*|c%x%x%x%x%x%x%x%x", "")
+    fallbackText = fallbackText:gsub("^%s*|HlootHistory:[^|]+|h%[.-%]|h:%s*", "")
+    fallbackText = fallbackText:gsub("|r%s*$", "")
     for _, matcher in ipairs(rollMatchers) do
+        local playerName, itemLink
         if matcher.pattern and matcher.meta and matcher.meta.expectedCaptures >= 2 then
             local c1, c2, c3 = text:match(matcher.pattern)
             if c1 and c2 then
                 local caps = { c1, c2, c3 }
-                local playerName = caps[matcher.meta.nameCapIdx]
-                local itemLink = caps[matcher.meta.linkCapIdx]
-                if playerName and itemLink then
-                    return matcher.action, playerName, itemLink
-                end
+                playerName = caps[matcher.meta.nameCapIdx]
+                itemLink = caps[matcher.meta.linkCapIdx]
             end
-        elseif matcher.fallback then
-            local playerName, itemLink = text:match(matcher.fallback)
-            if playerName and itemLink then
-                return matcher.action, playerName, itemLink
-            end
+        end
+        if (not playerName or not itemLink) and matcher.fallback then
+            playerName, itemLink = fallbackText:match(matcher.fallback)
+        end
+        if playerName and itemLink then
+            return matcher.action, playerName, itemLink
         end
     end
 
@@ -611,7 +613,8 @@ function ns.MatchesOffenderFilter(rec, query, filterMode)
     if not rec then
         return false
     end
-    local hasRecord = ((rec.mismatchCount or 0) > 0) or rec.avoided or (rec.note and rec.note ~= "")
+    local hasNeedHistory = rec.needHistory and #rec.needHistory > 0
+    local hasRecord = ((rec.mismatchCount or 0) > 0) or rec.avoided or (rec.note and rec.note ~= "") or hasNeedHistory
     if not hasRecord then
         return false
     end
@@ -653,6 +656,19 @@ function ns.MatchesOffenderFilter(rec, query, filterMode)
                 return true
             end
             if entry.reason and entry.reason:lower():find(q, 1, true) then
+                return true
+            end
+            if entry.timestamp and ns.FormatTimestamp(entry.timestamp):lower():find(q, 1, true) then
+                return true
+            end
+        end
+    end
+    if rec.needHistory then
+        for _, entry in ipairs(rec.needHistory) do
+            if entry.itemLink and entry.itemLink:lower():find(q, 1, true) then
+                return true
+            end
+            if entry.dungeon and entry.dungeon:lower():find(q, 1, true) then
                 return true
             end
             if entry.timestamp and ns.FormatTimestamp(entry.timestamp):lower():find(q, 1, true) then

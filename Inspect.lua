@@ -121,9 +121,6 @@ function Inspect.CanQueryUnit(unit)
     if CanInspect and not CanInspect(unit) then
         return false
     end
-    if CheckInteractDistance and not CheckInteractDistance(unit, 1) then
-        return false
-    end
     return true
 end
 
