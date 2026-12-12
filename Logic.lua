@@ -12,42 +12,148 @@ function ns.IsAccessible(value)
     return true
 end
 
-function ns.GetOwnRealmNormalized()
+local function IsUnknownPlayerName(name)
+    if type(name) ~= "string" then
+        return true
+    end
+    if (type(UNKNOWNOBJECT) == "string" and name == UNKNOWNOBJECT)
+        or (type(UNKNOWN) == "string" and name == UNKNOWN) then
+        return true
+    end
+    local lowerName = name:lower()
+    return lowerName == "unknown"
+        or lowerName == "unknown entity"
+        or lowerName == "unknown player"
+end
+
+function ns.NormalizePlayerName(name, surname)
+    if not ns.IsAccessible(name) or type(name) ~= "string" or name == "" then
+        return nil, nil
+    end
+    local linkedName = name:match("|Hplayer:[^|]+|h%[(.-)%]|h")
+    if linkedName then
+        name = linkedName
+    else
+        name = name:gsub("|Hplayer:([^:|]+).*|h%[.-%]|h", "%1")
+    end
+    name = name:match("^%s*(.-)%s*$")
+    if name == "" or IsUnknownPlayerName(name) then
+        return nil, nil
+    end
+
+    if surname ~= nil then
+        if not ns.IsAccessible(surname) or type(surname) ~= "string" then
+            return nil, nil
+        end
+        surname = surname:match("^%s*(.-)%s*$")
+        if surname ~= "" then
+            if IsUnknownPlayerName(surname) then
+                return nil, nil
+            end
+            name = name .. " " .. surname
+        end
+    end
+
+    -- Older SavedVariables and some chat links use Name-Realm; Forever names
+    -- have no realm, so normalize that separator to the first/surname format.
+    name = name:gsub("%s*%-%s*", " ")
+    name = name:gsub("%s+", " ")
+    name = name:match("^%s*(.-)%s*$")
+    if name == "" or IsUnknownPlayerName(name) then
+        return nil, nil
+    end
+    return name, name
+end
+
+local function MergeHistory(target, source, limit)
+    if type(source) == "table" then
+        for _, entry in ipairs(source) do
+            if type(entry) == "table" then
+                target[#target + 1] = entry
+            end
+        end
+    end
+    table.sort(target, function(a, b)
+        return (a.timestamp or 0) < (b.timestamp or 0)
+    end)
+    while #target > limit do
+        table.remove(target, 1)
+    end
+end
+
+local function MergePlayerRecord(target, source)
+    for _, field in ipairs({ "mismatchCount", "unusableCount", "duplicateCount", "excessiveCount" }) do
+        target[field] = (target[field] or 0) + (source[field] or 0)
+    end
+    target.lastSeen = math.max(target.lastSeen or 0, source.lastSeen or 0)
+    target.lastOffenseAt = math.max(target.lastOffenseAt or 0, source.lastOffenseAt or 0)
+    target.avoided = target.avoided or source.avoided
+    target.bypassAlerts = target.bypassAlerts or source.bypassAlerts
+    target.cleanRunCleanup = target.cleanRunCleanup or source.cleanRunCleanup
+    target.nonOffender = target.nonOffender and source.nonOffender or false
+    if not target.note or target.note == "" then
+        target.note = source.note
+    end
+    target.classFile = target.classFile or source.classFile
+    target.className = target.className or source.className
+
+    target.history = target.history or {}
+    target.needHistory = target.needHistory or {}
+    MergeHistory(target.history, source.history, 25)
+    MergeHistory(target.needHistory, source.needHistory, 100)
+end
+
+local function GetLegacyRealmSuffix()
     if GetNormalizedRealmName then
-        local r = GetNormalizedRealmName()
-        if r and r ~= "" then
-            return r
+        local realm = GetNormalizedRealmName()
+        if realm and realm ~= "" then
+            return realm
         end
     end
     if GetRealmName then
-        local r = GetRealmName()
-        if r and r ~= "" then
-            return r:gsub("[%s%-]", "")
+        local realm = GetRealmName()
+        if realm and realm ~= "" then
+            return realm:gsub("[%s%-]", "")
         end
     end
-    return "UnknownRealm"
+    return nil
 end
 
-function ns.NormalizePlayerName(name, explicitRealm)
-    if type(name) ~= "string" or name == "" then
-        return nil, nil
+function ns.MigratePlayerRecords(db)
+    if type(db) ~= "table" or type(db.players) ~= "table" then
+        return
     end
-    name = name:gsub("|Hplayer:([^:|]+).*|h%[.-%]|h", "%1")
-    name = name:match("^%s*(.-)%s*$")
-    if name == "" then
-        return nil, nil
+
+    local migrated = {}
+    local legacyRealmSuffix = GetLegacyRealmSuffix()
+    for oldKey, record in pairs(db.players) do
+        if type(record) == "table" and type(oldKey) == "string" then
+            local firstName, suffix = oldKey:match("^([^%-]+)%-(.+)$")
+            local fullName = record.shortName or oldKey
+            if firstName and suffix then
+                fullName = record.shortName or firstName
+                if suffix ~= "UnknownRealm" and suffix ~= legacyRealmSuffix then
+                    fullName = fullName .. " " .. suffix
+                end
+            end
+
+            local normName, displayName = ns.NormalizePlayerName(fullName)
+            if normName then
+                local existing = migrated[normName]
+                if existing then
+                    MergePlayerRecord(existing, record)
+                else
+                    migrated[normName] = record
+                end
+                local migratedRecord = migrated[normName]
+                migratedRecord.name = normName
+                migratedRecord.shortName = displayName
+            end
+        end
     end
-    local shortName, realm = name:match("^([^%-]+)%-(.+)$")
-    if not shortName then
-        shortName = name
-        realm = explicitRealm
-    end
-    if not realm or realm == "" then
-        realm = ns.GetOwnRealmNormalized()
-    else
-        realm = realm:gsub("%s+", "")
-    end
-    return shortName .. "-" .. realm, shortName
+
+    db.players = migrated
+    db.schemaVersion = ns.DEFAULTS.schemaVersion
 end
 
 function ns.GetClassColorHex(classFile)
@@ -197,6 +303,66 @@ function ns.ParseLootRollMessage(text)
         end
         if playerName and itemLink then
             return matcher.action, playerName, itemLink
+        end
+    end
+
+    return nil
+end
+
+local lootReceivedMatchers = nil
+
+local function InitLootReceivedMatchers()
+    lootReceivedMatchers = {}
+    local specs = {
+        { global = LOOT_ROLL_WON, fallback = "^(.+)%s+won:%s*(.+)$" },
+        { global = LOOT_ITEM, fallback = "^(.+)%s+receives loot:%s*(.+)%.$" },
+        { global = LOOT_ITEM_PUSHED, fallback = "^(.+)%s+receives item:%s*(.+)%.$" },
+        { global = LOOT_ITEM_SELF, fallback = "^You receive loot:%s*(.+)%.$", self = true },
+        { global = LOOT_ITEM_PUSHED_SELF, fallback = "^You receive item:%s*(.+)%.$", self = true },
+    }
+
+    for _, entry in ipairs(specs) do
+        local pattern, meta = ns.BuildRollPattern(entry.global)
+        lootReceivedMatchers[#lootReceivedMatchers + 1] = {
+            pattern = pattern,
+            meta = meta,
+            fallback = entry.fallback,
+            self = entry.self,
+        }
+    end
+end
+
+function ns.ParseLootReceivedMessage(text)
+    if type(text) ~= "string" or text == "" then
+        return nil
+    end
+    if not lootReceivedMatchers then
+        InitLootReceivedMatchers()
+    end
+
+    local fallbackText = text:gsub("^%s*|c%x%x%x%x%x%x%x%x", "")
+    fallbackText = fallbackText:gsub("^%s*|HlootHistory:[^|]+|h%[.-%]|h:%s*", "")
+    fallbackText = fallbackText:gsub("|r%s*$", "")
+    for _, matcher in ipairs(lootReceivedMatchers) do
+        local playerName, itemLink
+        if matcher.pattern and matcher.meta then
+            local captures = { text:match(matcher.pattern) }
+            if matcher.meta.expectedCaptures == 1 then
+                itemLink = captures[1]
+            elseif matcher.meta.expectedCaptures >= 2 then
+                playerName = captures[matcher.meta.nameCapIdx]
+                itemLink = captures[matcher.meta.linkCapIdx]
+            end
+        end
+        if (not itemLink or (not matcher.self and not playerName)) and matcher.fallback then
+            if matcher.self then
+                itemLink = fallbackText:match(matcher.fallback)
+            else
+                playerName, itemLink = fallbackText:match(matcher.fallback)
+            end
+        end
+        if itemLink and (matcher.self or playerName) then
+            return playerName, itemLink, matcher.self or false
         end
     end
 

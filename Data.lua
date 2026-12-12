@@ -1,9 +1,9 @@
 local _, ns = ...
 
-ns.ADDON_VERSION = "1.2.0"
+ns.ADDON_VERSION = "1.2.3"
 
 ns.DEFAULTS = {
-    schemaVersion = 2,
+    schemaVersion = 3,
     enabled = true,
     showPopup = true,
     showChatAlerts = true,

@@ -12,6 +12,7 @@ It provides chat alerts, a movable alert window, repeat-offender warnings, and a
 
 - Detects class-inappropriate Need rolls based on armor type and equipped item type.
 - Identifies duplicate Need rolls on items already equipped.
+- Warns when a player Needs an item they have already received earlier in the current run.
 - Warns about consecutive Need streaks during a dungeon.
 - Tracks repeat offenders and alerts you when a flagged player enters the group.
 - Shows chat alerts and an optional in-game popup.
@@ -24,6 +25,35 @@ It provides chat alerts, a movable alert window, repeat-offender warnings, and a
 - Offers configurable daily cleanup and storage thresholds.
 - Supports Auctionator and TradeSkillMaster item-value lookups.
 - Can optionally track raids as well as dungeon groups.
+- Stores player records by Forever character name without realm suffixes.
+- Preserves item hyperlinks in player history and current-run rolls, including
+  item tooltips and Ctrl-click chat insertion.
+
+On upgrade, existing player records are migrated to realm-free names. Records
+that resolve to the same character are combined, including their offense and
+Need-roll histories.
+
+## Changelog
+
+### 1.2.1
+
+- Use Forever first-and-surname names for player matching and saved records.
+- Ignore transient “Unknown Entity” unit names while group members load.
+- Migrate existing realm-suffixed records to realm-free names.
+
+### 1.2.2
+
+- Preserve cached canonical item links in Need-roll logs and update entries
+  when item metadata loads.
+- Add item tooltips and Ctrl-click chat-link insertion to history and run-roll
+  views.
+
+### 1.2.3
+
+- Warn when a player Needs an item they have already received in the current run.
+- Handle temporarily incomplete group rosters without reporting false leavers.
+- Require a name or `all` target for `/lt clear` so an empty command cannot
+  accidentally clear every saved player record.
 
 ## Installation
 
@@ -62,6 +92,9 @@ The minimap button can be:
 | `/lt clear <Name>` | Clear one saved player record. |
 | `/lt resetpos` | Reset the alert window position. |
 | `/lt test` | Show a sample mismatch alert. |
+
+Running `/lt clear` without a target only displays usage; it does not delete
+records.
 
 ## Settings
 

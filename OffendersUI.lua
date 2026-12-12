@@ -408,7 +408,7 @@ local function OpenPlayerLogsModal(db, normName)
         local row = logRowPool[displayIndex]
         if not row then
             row = CreateFrame("Frame", nil, logsFrame.content, "BackdropTemplate")
-            row:SetSize(500, 44)
+            row:SetSize(500, 60)
             row:SetBackdrop({
                 bgFile = "Interface\\Buttons\\WHITE8X8",
                 edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -425,9 +425,17 @@ local function OpenPlayerLogsModal(db, normName)
             row.topLine:SetPoint("TOPRIGHT", -64, -6)
             row.topLine:SetJustifyH("LEFT")
 
+            row.itemButton = CreateFrame("Button", nil, row)
+            row.itemButton:SetPoint("TOPLEFT", 8, -20)
+            row.itemButton:SetPoint("TOPRIGHT", -64, -20)
+            row.itemButton:SetHeight(16)
+            row.itemText = row.itemButton:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.itemText:SetAllPoints()
+            row.itemText:SetJustifyH("LEFT")
+
             row.botLine = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            row.botLine:SetPoint("TOPLEFT", 8, -22)
-            row.botLine:SetPoint("TOPRIGHT", -64, -22)
+            row.botLine:SetPoint("TOPLEFT", 8, -38)
+            row.botLine:SetPoint("TOPRIGHT", -64, -38)
             row.botLine:SetJustifyH("LEFT")
 
             row.delBtn = CreateSmallButton(row, 52, 20, "Delete", nil)
@@ -436,13 +444,14 @@ local function OpenPlayerLogsModal(db, normName)
         end
 
         row:ClearAllPoints()
+        row:SetSize(500, 60)
         row:SetPoint("TOPLEFT", 0, -yOffset)
         row.topLine:SetText(string.format(
-            "%s[%s]|r %s%s|r — %s",
+            "%s[%s]|r %s%s|r",
             HEX_GOLD, ns.FormatTimestamp(entry.timestamp),
-            HEX_PURPLE, entry.dungeon or "Unknown Dungeon",
-            entry.itemLink or "[Item]"
+            HEX_PURPLE, entry.dungeon or "Unknown Dungeon"
         ))
+        UI.SetItemLinkButton(row.itemButton, row.itemText, entry.itemLink)
         local description = historyRecord.source == "need" and "Selected Need" or (entry.reason or "Flagged roll")
         local color = historyRecord.source == "need" and HEX_NEON or HEX_GOLD
         row.botLine:SetText(color .. description .. "|r")
@@ -474,7 +483,7 @@ local function OpenPlayerLogsModal(db, normName)
         end)
 
         row:Show()
-        yOffset = yOffset + 48
+        yOffset = yOffset + 64
     end
 
     if #history == 0 then
@@ -721,14 +730,18 @@ local function PopulateCurrentDungeonRolls()
             row.playerText:SetPoint("TOPRIGHT", -8, -6)
             row.playerText:SetJustifyH("LEFT")
 
-            row.itemText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            row.itemText:SetPoint("TOPLEFT", 8, -23)
-            row.itemText:SetPoint("TOPRIGHT", -8, -23)
+            row.itemButton = CreateFrame("Button", nil, row)
+            row.itemButton:SetPoint("TOPLEFT", 8, -23)
+            row.itemButton:SetPoint("TOPRIGHT", -8, -23)
+            row.itemButton:SetHeight(16)
+            row.itemText = row.itemButton:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.itemText:SetAllPoints()
             row.itemText:SetJustifyH("LEFT")
             currentRollRowPool[rowIndex] = row
         end
 
         row:ClearAllPoints()
+        row:SetSize(660, 44)
         row:SetPoint("TOPLEFT", 0, -yOffset)
         row.playerText:SetText(string.format(
             "%s[%s]|r %s%s|r",
@@ -737,7 +750,7 @@ local function PopulateCurrentDungeonRolls()
             ns.GetClassColorHex(roll.classFile),
             roll.playerName or roll.normName or "Unknown"
         ))
-        row.itemText:SetText(roll.itemLink or "[Item]")
+        UI.SetItemLinkButton(row.itemButton, row.itemText, roll.itemLink)
         row:Show()
         yOffset = yOffset + 48
     end

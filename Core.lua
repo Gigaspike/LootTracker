@@ -6,6 +6,8 @@ local seenOffendersInSession = {}
 local pendingItemQueries = {}
 local lastGroupRoster = {}
 local wasInGroup = false
+local groupRefreshPending = false
+local groupRefreshRetries = 0
 local wasInTrackedInstance = false
 local warmTicker = nil
 local frame = CreateFrame("Frame")
@@ -18,6 +20,7 @@ local currentRun = {
     reviewShown = false,
     participants = {},
     rolls = {},
+    receivedItems = {},
 }
 local lastFinishedRun = nil
 
@@ -69,10 +72,17 @@ local function GetGroupUnits()
             units[#units + 1] = "raid" .. i
         end
     elseif IsInGroup and IsInGroup() then
-        for i = 1, 4 do
-            local u = "party" .. i
-            if UnitExists(u) then
-                units[#units + 1] = u
+        local memberCount = GetNumGroupMembers and GetNumGroupMembers() or nil
+        if memberCount and memberCount > 0 then
+            for i = 1, math.min(memberCount - 1, 4) do
+                units[#units + 1] = "party" .. i
+            end
+        else
+            for i = 1, 4 do
+                local u = "party" .. i
+                if UnitExists(u) then
+                    units[#units + 1] = u
+                end
             end
         end
     end
@@ -81,6 +91,9 @@ end
 
 local function FindGroupUnit(rawPlayerName, eventGUID)
     local targetNorm, targetShort = ns.NormalizePlayerName(rawPlayerName)
+    if not targetNorm then
+        return nil
+    end
     local units = GetGroupUnits()
 
     for _, unit in ipairs(units) do
@@ -91,10 +104,12 @@ local function FindGroupUnit(rawPlayerName, eventGUID)
                     return unit
                 end
             end
-            local uName, uRealm = UnitName(unit)
+            local uName, uSurname = UnitName(unit)
             if uName then
-                local uNorm, uShort = ns.NormalizePlayerName(uName, uRealm)
-                if uNorm == targetNorm or (targetShort and uShort == targetShort and (not rawPlayerName:find("%-"))) then
+                local uNorm, uShort = ns.NormalizePlayerName(uName, uSurname)
+                local targetFirst = targetShort and targetShort:match("^([^%s]+)")
+                local unitFirst = uShort and uShort:match("^([^%s]+)")
+                if uNorm == targetNorm or (targetFirst and targetFirst == unitFirst and not rawPlayerName:find("%s")) then
                     return unit
                 end
             end
@@ -136,20 +151,84 @@ local function GetOrCreatePlayerRecord(normName, shortName, classFile, className
     return rec
 end
 
+-- Compare stable item IDs because links can differ for otherwise identical loot.
+local function HasReceivedItemThisRun(normName, itemLink)
+    if not currentRun.active or not normName or type(itemLink) ~= "string" then
+        return false
+    end
+    local itemID = itemLink:match("item:(%d+)")
+    return itemID ~= nil
+        and currentRun.receivedItems
+        and currentRun.receivedItems[normName]
+        and currentRun.receivedItems[normName][itemID] == true
+end
+
+local function RecordReceivedItem(rawPlayerName, itemLink, isSelf)
+    if not currentRun.active or type(itemLink) ~= "string" then
+        return
+    end
+    local itemID = itemLink:match("item:(%d+)")
+    if not itemID then
+        return
+    end
+
+    if isSelf then
+        local playerName, playerSurname = UnitName("player")
+        rawPlayerName = playerName
+        local normName = ns.NormalizePlayerName(rawPlayerName, playerSurname)
+        if normName then
+            currentRun.receivedItems = currentRun.receivedItems or {}
+            currentRun.receivedItems[normName] = currentRun.receivedItems[normName] or {}
+            currentRun.receivedItems[normName][itemID] = true
+        end
+        return
+    end
+
+    local normName = ns.NormalizePlayerName(rawPlayerName)
+    if normName then
+        currentRun.receivedItems = currentRun.receivedItems or {}
+        currentRun.receivedItems[normName] = currentRun.receivedItems[normName] or {}
+        currentRun.receivedItems[normName][itemID] = true
+    end
+end
+
+local function GetCachedItemLink(itemLink)
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if getInfo and type(itemLink) == "string" then
+        local itemName, fullLink = getInfo(itemLink)
+        if itemName and type(fullLink) == "string" then
+            return fullLink
+        end
+    end
+    return itemLink
+end
+
 local function RecordNeedRoll(normName, shortName, classFile, className, itemLink)
+    itemLink = GetCachedItemLink(itemLink)
+    if HasReceivedItemThisRun(normName, itemLink) and db.showChatAlerts then
+        ns.UI.PrintSoftWarning(
+            shortName or normName,
+            className or "Unknown",
+            itemLink,
+            "This player already received this item earlier in this run"
+        )
+    end
+
     local rec = GetOrCreatePlayerRecord(normName, shortName, classFile, className)
     rec.needHistory = rec.needHistory or {}
-    rec.needHistory[#rec.needHistory + 1] = {
+    local historyEntry = {
         itemLink = itemLink,
         dungeon = GetCurrentDungeonName(),
         timestamp = time(),
     }
+    rec.needHistory[#rec.needHistory + 1] = historyEntry
     while #rec.needHistory > NEED_HISTORY_LIMIT do
         table.remove(rec.needHistory, 1)
     end
+    local runRoll
     if currentRun.active then
         currentRun.rolls = currentRun.rolls or {}
-        currentRun.rolls[#currentRun.rolls + 1] = {
+        runRoll = {
             normName = normName,
             playerName = shortName or normName,
             classFile = classFile,
@@ -157,14 +236,16 @@ local function RecordNeedRoll(normName, shortName, classFile, className, itemLin
             dungeon = currentRun.dungeon,
             timestamp = time(),
         }
+        currentRun.rolls[#currentRun.rolls + 1] = runRoll
         ns.UI.SetCurrentRunRolls(currentRun)
     end
     ns.UI.RefreshManagerIfOpen(db)
+    return historyEntry, runRoll
 end
 
 local function RecordOwnNeedRoll(itemLink)
-    local playerName, playerRealm = UnitName("player")
-    local normName, shortName = ns.NormalizePlayerName(playerName, playerRealm)
+    local playerName, playerSurname = UnitName("player")
+    local normName, shortName = ns.NormalizePlayerName(playerName, playerSurname)
     if not normName then
         return
     end
@@ -265,7 +346,22 @@ local function BuildItemInfo(itemLink)
     }, false
 end
 
+local function UpdateNeedRollItemLink(playerInfo, itemLink)
+    if type(itemLink) ~= "string" then
+        return
+    end
+    if playerInfo.needHistoryEntry then
+        playerInfo.needHistoryEntry.itemLink = itemLink
+    end
+    if playerInfo.runRoll then
+        playerInfo.runRoll.itemLink = itemLink
+        ns.UI.SetCurrentRunRolls(currentRun)
+        ns.UI.RefreshManagerIfOpen(db)
+    end
+end
+
 local function ProcessEvaluatedNeed(playerInfo, itemInfo, inspectData, streakCount)
+    UpdateNeedRollItemLink(playerInfo, itemInfo.itemLink)
     local eval = ns.EvaluateNeedRoll(playerInfo, itemInfo, inspectData, db, streakCount)
     local rec = db.players[playerInfo.normName]
     local isBypassed = rec and rec.bypassAlerts
@@ -338,15 +434,24 @@ local function ProcessEvaluatedNeed(playerInfo, itemInfo, inspectData, streakCou
 end
 
 local function HandleNeedRoll(unit, rawPlayerName, itemLink)
-    local uName, uRealm = UnitName(unit)
-    local normName, shortName = ns.NormalizePlayerName(uName or rawPlayerName, uRealm)
+    local uName, uSurname = UnitName(unit)
+    local normName, shortName = ns.NormalizePlayerName(uName, uSurname)
+    if not normName then
+        normName, shortName = ns.NormalizePlayerName(rawPlayerName)
+    end
     if not normName then
         return
     end
     local className, classFile = UnitClass(unit)
     local level = UnitLevel(unit) or 60
 
-    RecordNeedRoll(normName, shortName, classFile, className or classFile or "Unknown", itemLink)
+    local needHistoryEntry, runRoll = RecordNeedRoll(
+        normName,
+        shortName,
+        classFile,
+        className or classFile or "Unknown",
+        itemLink
+    )
     sessionStreaks[normName] = (sessionStreaks[normName] or 0) + 1
     local streakCount = sessionStreaks[normName]
 
@@ -358,6 +463,8 @@ local function HandleNeedRoll(unit, rawPlayerName, itemLink)
         classFile = classFile,
         className = className or classFile or "Unknown",
         level = level,
+        needHistoryEntry = needHistoryEntry,
+        runRoll = runRoll,
     }
 
     local itemInfo, needsCache = BuildItemInfo(itemLink)
@@ -419,34 +526,42 @@ end
 local function SnapshotGroupAndCheckLeaves()
     local inGroupNow = IsInGroup and IsInGroup() or false
     local currentRoster = {}
+    local rosterIsComplete = true
 
     if inGroupNow then
         for _, unit in ipairs(GetGroupUnits()) do
-            if UnitExists(unit) and not UnitIsUnit(unit, "player") then
-                local uName, uRealm = UnitName(unit)
-                if uName then
-                    local normName, shortName = ns.NormalizePlayerName(uName, uRealm)
+            if not UnitExists(unit) then
+                rosterIsComplete = false
+            elseif not UnitIsUnit(unit, "player") then
+                local uName, uSurname = UnitName(unit)
+                local normName, shortName = ns.NormalizePlayerName(uName, uSurname)
+                if normName then
                     local className, classFile = UnitClass(unit)
-                    if normName then
-                        currentRoster[normName] = {
+                    currentRoster[normName] = {
+                        normName = normName,
+                        shortName = shortName,
+                        classFile = classFile,
+                        className = className or classFile or "Unknown",
+                    }
+                    if currentRun.active and not currentRun.participants[normName] then
+                        currentRun.participants[normName] = {
                             normName = normName,
                             shortName = shortName,
                             classFile = classFile,
                             className = className or classFile or "Unknown",
+                            offensesThisRun = 0,
                         }
-                        if currentRun.active and not currentRun.participants[normName] then
-                            currentRun.participants[normName] = {
-                                normName = normName,
-                                shortName = shortName,
-                                classFile = classFile,
-                                className = className or classFile or "Unknown",
-                                offensesThisRun = 0,
-                            }
-                        end
                     end
+                else
+                    rosterIsComplete = false
                 end
             end
         end
+    end
+
+    if not rosterIsComplete then
+        -- Keep the last complete snapshot so temporarily missing unit data cannot look like leavers.
+        return false
     end
 
     if wasInGroup then
@@ -472,6 +587,7 @@ local function SnapshotGroupAndCheckLeaves()
 
     lastGroupRoster = currentRoster
     wasInGroup = inGroupNow
+    return true
 end
 
 local function CheckGroupForRepeatOffenders()
@@ -486,8 +602,8 @@ local function CheckGroupForRepeatOffenders()
     local threshold = db.ninjaFlagThreshold or 2
     for _, unit in ipairs(GetGroupUnits()) do
         if UnitExists(unit) and not UnitIsUnit(unit, "player") then
-            local uName, uRealm = UnitName(unit)
-            local normName, shortName = ns.NormalizePlayerName(uName, uRealm)
+            local uName, uSurname = UnitName(unit)
+            local normName, shortName = ns.NormalizePlayerName(uName, uSurname)
             local rec = normName and db.players[normName]
 
             if rec and not rec.bypassAlerts and not seenOffendersInSession[normName] then
@@ -525,6 +641,28 @@ local function CheckGroupForRepeatOffenders()
     end
 end
 
+local function ScheduleGroupRefresh()
+    if groupRefreshPending or not C_Timer or not C_Timer.After or groupRefreshRetries >= 6 then
+        return
+    end
+    groupRefreshPending = true
+    groupRefreshRetries = groupRefreshRetries + 1
+    C_Timer.After(0.5, function()
+        groupRefreshPending = false
+        if not db then
+            groupRefreshRetries = 0
+            return
+        end
+        local rosterIsComplete = SnapshotGroupAndCheckLeaves()
+        CheckGroupForRepeatOffenders()
+        if rosterIsComplete then
+            groupRefreshRetries = 0
+        else
+            ScheduleGroupRefresh()
+        end
+    end)
+end
+
 local function UpdateRunAndTickerState()
     local trackedNow = IsTrackedInstance()
 
@@ -537,6 +675,7 @@ local function UpdateRunAndTickerState()
                 reviewShown = false,
                 participants = {},
                 rolls = {},
+                receivedItems = {},
             }
             ns.UI.SetCurrentRunRolls(currentRun)
         else
@@ -545,6 +684,7 @@ local function UpdateRunAndTickerState()
             if currentRun.dungeon ~= dungeon then
                 currentRun.dungeon = dungeon
                 currentRun.rolls = {}
+                currentRun.receivedItems = {}
             end
             ns.UI.SetCurrentRunRolls(currentRun)
         end
@@ -734,6 +874,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
             LootTrackerDB = {}
         end
         MergeDefaults(LootTrackerDB, ns.DEFAULTS)
+        ns.MigratePlayerRecords(LootTrackerDB)
         db = LootTrackerDB
         ns.UI.InitPopup(db)
         ns.UI.InitSettings(db)
@@ -753,8 +894,16 @@ frame:SetScript("OnEvent", function(_, event, ...)
         frame:UnregisterEvent("ADDON_LOADED")
     elseif event == "PLAYER_ENTERING_WORLD" or event == "GROUP_ROSTER_UPDATE" then
         UpdateRunAndTickerState()
-        SnapshotGroupAndCheckLeaves()
+        if not groupRefreshPending then
+            groupRefreshRetries = 0
+        end
+        local rosterIsComplete = SnapshotGroupAndCheckLeaves()
         CheckGroupForRepeatOffenders()
+        if rosterIsComplete then
+            groupRefreshRetries = 0
+        else
+            ScheduleGroupRefresh()
+        end
     elseif event == "ENCOUNTER_END" then
         local _, _, _, _, success = ...
         if success == 1 and currentRun.active then
@@ -797,6 +946,11 @@ frame:SetScript("OnEvent", function(_, event, ...)
             return
         end
 
+        local receivedPlayerName, receivedItemLink, isSelf = ns.ParseLootReceivedMessage(text)
+        if receivedItemLink then
+            RecordReceivedItem(receivedPlayerName, receivedItemLink, isSelf)
+        end
+
         local action, rawPlayerName, itemLink = ns.ParseLootRollMessage(text)
         if not action or not rawPlayerName then
             return
@@ -805,8 +959,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
         local unit = FindGroupUnit(rawPlayerName, eventGUID)
         if not unit then
             local rollNorm, rollShort = ns.NormalizePlayerName(rawPlayerName)
-            local playerName, playerRealm = UnitName("player")
-            local playerNorm = ns.NormalizePlayerName(playerName, playerRealm)
+            local playerName, playerSurname = UnitName("player")
+            local playerNorm = ns.NormalizePlayerName(playerName, playerSurname)
             if action == "NEED" and rollNorm then
                 if playerNorm == rollNorm then
                     RecordOwnNeedRoll(itemLink)
@@ -826,8 +980,11 @@ frame:SetScript("OnEvent", function(_, event, ...)
         if action == "NEED" then
             HandleNeedRoll(unit, rawPlayerName, itemLink)
         elseif action == "GREED" or action == "PASS" or action == "DISENCHANT" then
-            local uName, uRealm = UnitName(unit)
-            local normName = ns.NormalizePlayerName(uName or rawPlayerName, uRealm)
+            local uName, uSurname = UnitName(unit)
+            local normName = ns.NormalizePlayerName(uName, uSurname)
+            if not normName then
+                normName = ns.NormalizePlayerName(rawPlayerName)
+            end
             if normName then
                 sessionStreaks[normName] = 0
             end

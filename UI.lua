@@ -20,6 +20,31 @@ local HEX_NEON = "|cff39ff14"
 local HEX_PURPLE = "|cffb565ff"
 local HEX_MUTED = "|cff9e95ad"
 
+function UI.SetItemLinkButton(button, label, itemLink, displayText)
+    if not button.itemLinkHandlersSet then
+        button:SetScript("OnEnter", function(self)
+            if self.itemLink and self.itemLink:find("|Hitem:", 1, true) then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetHyperlink(self.itemLink)
+                GameTooltip:Show()
+            end
+        end)
+        button:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+        button:SetScript("OnClick", function(self)
+            local insertLink = (ChatFrameUtil and ChatFrameUtil.InsertLink) or ChatEdit_InsertLink
+            if self.itemLink and self.itemLink:find("|Hitem:", 1, true)
+                and IsModifiedClick and IsModifiedClick("CHATLINK") and insertLink then
+                insertLink(self.itemLink)
+            end
+        end)
+        button.itemLinkHandlersSet = true
+    end
+    button.itemLink = itemLink
+    label:SetText(displayText or itemLink or "[Item]")
+end
+
 local function PrintChat(msg)
     if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
         DEFAULT_CHAT_FRAME:AddMessage(msg)
@@ -324,22 +349,6 @@ function UI.InitPopup(db)
     itemLabel:SetText(HEX_MUTED .. "No recent flagged item|r")
     f.itemLabel = itemLabel
 
-    itemBtn:SetScript("OnEnter", function(self)
-        if self.itemLink then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetHyperlink(self.itemLink)
-            GameTooltip:Show()
-        end
-    end)
-    itemBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-    itemBtn:SetScript("OnClick", function(self)
-        local insertLink = (ChatFrameUtil and ChatFrameUtil.InsertLink) or ChatEdit_InsertLink
-        if self.itemLink and IsModifiedClick and IsModifiedClick("CHATLINK") and insertLink then
-            insertLink(self.itemLink)
-        end
-    end)
     f.itemBtn = itemBtn
 
     local reasonText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -440,8 +449,12 @@ local function ApplyPayloadToPopup(f, payload)
         f.itemIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
     end
 
-    f.itemBtn.itemLink = payload.safeHyperlink
-    f.itemLabel:SetText(payload.itemLink or (HEX_MUTED .. "[No Item]|r"))
+    UI.SetItemLinkButton(
+        f.itemBtn,
+        f.itemLabel,
+        payload.safeHyperlink,
+        payload.itemLink or (HEX_MUTED .. "[No Item]|r")
+    )
     f.reasonText:SetText(HEX_GOLD .. "Reason:|r " .. (payload.reasonText or ""))
 end
 
